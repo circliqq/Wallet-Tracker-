@@ -275,9 +275,12 @@ function buildEmbed(alert) {
   const usdStr   = alert.usd > 0 ? ` ($${alert.usd.toFixed(0)})` : '';
   const amountStr = alert.amount > 1 ? `${alert.amount}x ` : '';
 
+  const actionWord = alert.isMint ? 'MINTED' : (alert.isSell ? 'SOLD' : 'BOUGHT');
+  const title = `${alert.wallet.nickname} ${actionWord} ${amountStr}${alert.collection}`;
+
   const embed = new EmbedBuilder()
     .setColor(color)
-    .setTitle(`${action} ${amountStr}${alert.collection}`)
+    .setTitle(title)
     .addFields(
       { name: '👤 Trader',     value: `\`${alert.wallet.nickname}\``,       inline: true },
       { name: '🎨 Collection', value: alert.collection,                      inline: true },
