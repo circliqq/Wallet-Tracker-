@@ -7,7 +7,7 @@ const { pollWallets } = require('./tracker');
 const config = {
   DISCORD_TOKEN:      process.env.DISCORD_TOKEN,
   CLIENT_ID:          process.env.CLIENT_ID,
-  MORALIS_API_KEY:    process.env.MORALIS_API_KEY || '',
+  ALCHEMY_API_KEY:    process.env.ALCHEMY_API_KEY || '',
   HELIUS_API_KEY:     process.env.HELIUS_API_KEY || '',
   POLL_INTERVAL_MS:   parseInt(process.env.POLL_INTERVAL_MS || '60000'), // 60 seconds default
 };

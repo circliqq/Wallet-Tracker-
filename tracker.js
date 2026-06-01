@@ -1,104 +1,139 @@
 const fetch = require('node-fetch');
 const db = require('./database');
 
-// ─── MORALIS CHAIN IDs ────────────────────────────────────────────────────────
+// ─── ALCHEMY CHAIN CONFIG ─────────────────────────────────────────────────────
 
-const MORALIS_CHAINS = {
-  ethereum: { name: 'Ethereum', symbol: 'ETH', id: '0x1',  explorer: 'https://etherscan.io/tx/',    icon: '🔷' },
-  base:     { name: 'Base',     symbol: 'ETH', id: '0x2105', explorer: 'https://basescan.org/tx/',  icon: '🔵' },
-  polygon:  { name: 'Polygon',  symbol: 'MATIC', id: '0x89', explorer: 'https://polygonscan.com/tx/', icon: '🟣' },
+const ALCHEMY_CHAINS = {
+  ethereum: { name: 'Ethereum', symbol: 'ETH', host: 'eth-mainnet.g.alchemy.com',     explorer: 'https://etherscan.io/tx/',      icon: '🔷' },
+  base:     { name: 'Base',     symbol: 'ETH', host: 'base-mainnet.g.alchemy.com',    explorer: 'https://basescan.org/tx/',      icon: '🔵' },
+  polygon:  { name: 'Polygon',  symbol: 'POL', host: 'polygon-mainnet.g.alchemy.com', explorer: 'https://polygonscan.com/tx/',   icon: '🟣' },
 };
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 
-// ─── MORALIS — NFT TRANSFERS (mint detection) ─────────────────────────────────
+// ─── ALCHEMY — NFT SALES (buy/sell) ──────────────────────────────────────────
 
-async function fetchMoralisTransfers(walletAddress, chainId, apiKey) {
-  if (!apiKey) { console.log('[Moralis] No API key!'); return []; }
-  const url = `https://deep-index.moralis.io/api/v2.2/${walletAddress}/nft/transfers?chain=${chainId}&limit=20&order=DESC`;
-  try {
-    const res = await fetch(url, { headers: { 'X-API-Key': apiKey } });
-    const data = await res.json();
-    if (!res.ok) { console.log('[Moralis Transfers Error]', data); return []; }
-    const mints = (data.result || []).filter(t => t.from_address?.toLowerCase() === ZERO_ADDRESS);
-    console.log(`[Moralis] ${walletAddress.slice(0,8)} chain=${chainId} transfers=${data.result?.length ?? 0} mints=${mints.length}`);
-    return data.result || [];
-  } catch (e) {
-    console.log('[Moralis Transfers Exception]', e.message);
-    return [];
-  }
-}
-
-// ─── MORALIS — NFT TRADES (buy/sell) ─────────────────────────────────────────
-
-async function fetchMoralisTrades(walletAddress, chainId, apiKey) {
+async function fetchAlchemySales(walletAddress, chainKey, apiKey, type) {
   if (!apiKey) return [];
-  const url = `https://deep-index.moralis.io/api/v2.2/wallets/${walletAddress}/nfts/trades?chain=${chainId}&limit=20&order=DESC`;
+  const chain = ALCHEMY_CHAINS[chainKey];
+  const param = type === 'sell' ? 'sellerAddress' : 'buyerAddress';
+  const url = `https://${chain.host}/nft/v3/${apiKey}/getNFTSales?${param}=${walletAddress}&limit=20&order=desc`;
   try {
-    const res = await fetch(url, { headers: { 'X-API-Key': apiKey } });
+    const res = await fetch(url);
     const data = await res.json();
-    if (!res.ok) { console.log('[Moralis Trades Error]', data); return []; }
-    console.log(`[Moralis] ${walletAddress.slice(0,8)} trades=${data.result?.length ?? 0}`);
-    return data.result || [];
+    if (!res.ok) { console.log(`[Alchemy Sales Error] ${chainKey}:`, data.error?.message); return []; }
+    return data.nftSales || [];
   } catch (e) {
-    console.log('[Moralis Trades Exception]', e.message);
+    console.log(`[Alchemy Sales Exception] ${chainKey}:`, e.message);
     return [];
   }
 }
 
-function formatMoralisTradeAlert(trade, wallet, chainKey) {
-  const chain = MORALIS_CHAINS[chainKey];
-  const isSell = trade.seller_address?.toLowerCase() === wallet.address.toLowerCase();
-  const type = isSell ? 'sell' : 'buy';
+function formatAlchemySaleAlert(sale, wallet, chainKey, type) {
+  const chain = ALCHEMY_CHAINS[chainKey];
+  const isSell = type === 'sell';
 
-  const priceWei = BigInt(trade.price || '0');
-  const price = Number(priceWei) / 1e18;
-  const usd = parseFloat(trade.price_formatted || '0') || 0;
+  const priceWei = BigInt(sale.sellerFee?.amount || sale.royaltyFee?.amount || '0');
+  // Use taker price for actual sale price
+  const rawPrice = sale.sellerFee?.amount || '0';
+  const decimals = sale.sellerFee?.decimals ?? 18;
+  const price = Number(BigInt(rawPrice)) / Math.pow(10, decimals);
+
+  const marketplace = sale.marketplace || 'Unknown';
+  const txHash = sale.transactionHash || '';
+  const contract = sale.contractAddress || '';
+  const tokenId = sale.tokenId || '?';
+  const amount = parseInt(sale.quantity || '1');
+  const timestamp = sale.blockTimestamp ? Math.floor(new Date(sale.blockTimestamp).getTime() / 1000) : Math.floor(Date.now() / 1000);
 
   return {
     type,
     isSell,
+    isMint: false,
     wallet,
-    collection: trade.token_name || trade.collection_name || 'Unknown Collection',
-    tokenId: trade.token_id || '?',
+    collection: sale.collectionName || contract.slice(0, 10) + '...',
+    tokenId,
     price,
     priceSymbol: chain.symbol,
-    usd,
-    amount: parseInt(trade.token_amount || '1'),
-    source: trade.marketplace_name || 'Unknown',
-    txHash: trade.transaction_hash || '',
-    explorerLink: chain.explorer + (trade.transaction_hash || ''),
-    openseaLink: `https://opensea.io/assets/${chainKey}/${trade.token_address}/${trade.token_id}`,
+    usd: 0,
+    amount,
+    source: marketplace,
+    txHash,
+    explorerLink: chain.explorer + txHash,
+    openseaLink: `https://opensea.io/assets/${chainKey}/${contract}/${tokenId}`,
     chain: chain.name,
     chainIcon: chain.icon,
-    timestamp: trade.block_timestamp ? Math.floor(new Date(trade.block_timestamp).getTime() / 1000) : Math.floor(Date.now() / 1000),
-    image: trade.token_logo || null,
-    isMint: false,
+    timestamp,
+    image: null,
   };
 }
 
-function formatMoralisMintAlert(transfer, wallet, chainKey) {
-  const chain = MORALIS_CHAINS[chainKey];
+// ─── ALCHEMY — ASSET TRANSFERS (mint detection) ───────────────────────────────
+
+async function fetchAlchemyMints(walletAddress, chainKey, apiKey) {
+  if (!apiKey) return [];
+  const chain = ALCHEMY_CHAINS[chainKey];
+  const url = `https://${chain.host}/v2/${apiKey}`;
+
+  const body = {
+    id: 1,
+    jsonrpc: '2.0',
+    method: 'alchemy_getAssetTransfers',
+    params: [{
+      fromAddress: ZERO_ADDRESS,
+      toAddress: walletAddress,
+      category: ['erc721', 'erc1155'],
+      order: 'desc',
+      maxCount: '0x14', // 20
+      withMetadata: true,
+    }]
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (data.error) { console.log(`[Alchemy Mint Error] ${chainKey}:`, data.error.message); return []; }
+    const transfers = data.result?.transfers || [];
+    console.log(`[Alchemy] ${walletAddress.slice(0,8)} ${chainKey} mints=${transfers.length}`);
+    return transfers;
+  } catch (e) {
+    console.log(`[Alchemy Mint Exception] ${chainKey}:`, e.message);
+    return [];
+  }
+}
+
+function formatAlchemyMintAlert(transfer, wallet, chainKey) {
+  const chain = ALCHEMY_CHAINS[chainKey];
+  const txHash = transfer.hash || '';
+  const contract = transfer.rawContract?.address || '';
+  const tokenId = transfer.tokenId || transfer.erc1155Metadata?.[0]?.tokenId || '?';
+  const timestamp = transfer.metadata?.blockTimestamp
+    ? Math.floor(new Date(transfer.metadata.blockTimestamp).getTime() / 1000)
+    : Math.floor(Date.now() / 1000);
 
   return {
     type: 'mint',
     isSell: false,
     isMint: true,
     wallet,
-    collection: transfer.name || transfer.token_name || 'Unknown Collection',
-    tokenId: transfer.token_id || '?',
+    collection: transfer.asset || contract.slice(0, 10) + '...',
+    tokenId,
     price: 0,
     priceSymbol: chain.symbol,
     usd: 0,
-    amount: parseInt(transfer.amount || '1'),
+    amount: 1,
     source: 'Mint',
-    txHash: transfer.transaction_hash || '',
-    explorerLink: chain.explorer + (transfer.transaction_hash || ''),
-    openseaLink: `https://opensea.io/assets/${chainKey}/${transfer.token_address}/${transfer.token_id}`,
+    txHash,
+    explorerLink: chain.explorer + txHash,
+    openseaLink: `https://opensea.io/assets/${chainKey}/${contract}/${tokenId}`,
     chain: chain.name,
     chainIcon: chain.icon,
-    timestamp: transfer.block_timestamp ? Math.floor(new Date(transfer.block_timestamp).getTime() / 1000) : Math.floor(Date.now() / 1000),
-    image: transfer.token_logo || null,
+    timestamp,
+    image: null,
   };
 }
 
@@ -112,9 +147,7 @@ async function fetchHeliusSales(walletAddress, apiKey) {
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 async function fetchHeliusMints(walletAddress, apiKey) {
@@ -125,17 +158,14 @@ async function fetchHeliusMints(walletAddress, apiKey) {
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data) ? data : [];
-  } catch {
-    return [];
-  }
+  } catch { return []; }
 }
 
 function formatHeliusAlert(tx, wallet, type = null) {
   const events = tx.events?.nft ?? {};
-  const isMint = type === 'mint' || tx.type === 'NFT_MINT';
+  const isMint = type === 'mint';
   const isSell = !isMint && events.seller?.toLowerCase() === wallet.address.toLowerCase();
   const alertType = isMint ? 'mint' : (isSell ? 'sell' : 'buy');
-
   const price = (events.amount ?? 0) / 1e9;
 
   return {
@@ -143,7 +173,7 @@ function formatHeliusAlert(tx, wallet, type = null) {
     isSell,
     isMint,
     wallet,
-    collection: events.nfts?.[0]?.name ?? tx.description ?? 'Unknown Collection',
+    collection: events.nfts?.[0]?.name ?? tx.description ?? 'Unknown',
     tokenId: events.nfts?.[0]?.mint ?? '?',
     price,
     priceSymbol: 'SOL',
@@ -162,8 +192,8 @@ function formatHeliusAlert(tx, wallet, type = null) {
 
 // ─── HELPERS ──────────────────────────────────────────────────────────────────
 
-function getMarketplaceIcon(source) {
-  if (!source) return '🛒';
+function getMarketplaceLabel(source) {
+  if (!source) return '🛒 Unknown';
   const s = source.toLowerCase();
   if (s.includes('opensea'))   return '🌊 OpenSea';
   if (s.includes('blur'))      return '🌫️ Blur';
@@ -172,15 +202,15 @@ function getMarketplaceIcon(source) {
   if (s.includes('x2y2'))      return '✖️ X2Y2';
   if (s.includes('magiceden') || s.includes('magic eden')) return '🪄 Magic Eden';
   if (s.includes('tensor'))    return '⚡ Tensor';
-  if (s.includes('sudoswap'))  return '🔄 Sudoswap';
   if (s === 'mint')            return '🪙 Mint';
   return '🛒 ' + source;
 }
 
-// ─── MAIN POLLING LOOP ────────────────────────────────────────────────────────
+// ─── MAIN POLLING ─────────────────────────────────────────────────────────────
 
 async function pollWallets(client, config) {
   const wallets = db.getAllWallets();
+  if (wallets.length === 0) return;
 
   const guildWallets = {};
   for (const w of wallets) {
@@ -191,7 +221,7 @@ async function pollWallets(client, config) {
   for (const [guildId, gWallets] of Object.entries(guildWallets)) {
     for (const wallet of gWallets) {
       await checkWallet(client, wallet, guildId, config);
-      await sleep(500);
+      await sleep(800);
     }
   }
 
@@ -201,37 +231,40 @@ async function pollWallets(client, config) {
 async function checkWallet(client, wallet, guildId, config) {
   const alerts = [];
 
-  // EVM chains via Moralis
-  if (config.MORALIS_API_KEY) {
-    for (const [chainKey, chain] of Object.entries(MORALIS_CHAINS)) {
-      // Sales & Buys
-      const trades = await fetchMoralisTrades(wallet.address, chain.id, config.MORALIS_API_KEY);
-      for (const trade of trades) {
-        const alert = formatMoralisTradeAlert(trade, wallet, chainKey);
-        alerts.push({ ...alert, txKey: `${trade.transaction_hash}-${alert.type}-${guildId}` });
+  if (config.ALCHEMY_API_KEY) {
+    for (const chainKey of ['ethereum', 'base', 'polygon']) {
+      // Sales
+      const sells = await fetchAlchemySales(wallet.address, chainKey, config.ALCHEMY_API_KEY, 'sell');
+      for (const s of sells) {
+        const alert = formatAlchemySaleAlert(s, wallet, chainKey, 'sell');
+        alerts.push({ ...alert, txKey: `${s.transactionHash}-sell-${guildId}` });
+      }
+
+      // Buys
+      const buys = await fetchAlchemySales(wallet.address, chainKey, config.ALCHEMY_API_KEY, 'buy');
+      for (const s of buys) {
+        const alert = formatAlchemySaleAlert(s, wallet, chainKey, 'buy');
+        alerts.push({ ...alert, txKey: `${s.transactionHash}-buy-${guildId}` });
       }
 
       // Mints
-      const transfers = await fetchMoralisTransfers(wallet.address, chain.id, config.MORALIS_API_KEY);
-      for (const transfer of transfers) {
-        if (transfer.from_address?.toLowerCase() === ZERO_ADDRESS) {
-          const alert = formatMoralisMintAlert(transfer, wallet, chainKey);
-          alerts.push({ ...alert, txKey: `${transfer.transaction_hash}-mint-${guildId}` });
-        }
+      const mints = await fetchAlchemyMints(wallet.address, chainKey, config.ALCHEMY_API_KEY);
+      for (const m of mints) {
+        const alert = formatAlchemyMintAlert(m, wallet, chainKey);
+        alerts.push({ ...alert, txKey: `${m.hash}-mint-${guildId}` });
       }
 
       await sleep(300);
     }
   }
 
-  // Solana via Helius
+  // Solana
   if (config.HELIUS_API_KEY) {
     const solSales = await fetchHeliusSales(wallet.address, config.HELIUS_API_KEY);
     for (const tx of solSales) {
       const alert = formatHeliusAlert(tx, wallet);
       alerts.push({ ...alert, txKey: `${tx.signature}-${alert.type}-${guildId}` });
     }
-
     const solMints = await fetchHeliusMints(wallet.address, config.HELIUS_API_KEY);
     for (const tx of solMints) {
       const alert = formatHeliusAlert(tx, wallet, 'mint');
@@ -239,11 +272,9 @@ async function checkWallet(client, wallet, guildId, config) {
     }
   }
 
-  // Send new alerts
   for (const alert of alerts) {
     const isNew = db.markSeen(alert.txKey, guildId);
     if (!isNew) continue;
-
     try {
       const channel = await client.channels.fetch(wallet.channel_id);
       if (channel) {
@@ -251,7 +282,7 @@ async function checkWallet(client, wallet, guildId, config) {
         await channel.send({ embeds: [embed], components: [row] });
       }
     } catch (e) {
-      console.error(`[Tracker] Failed to send alert: ${e.message}`);
+      console.error(`[Tracker] Send failed: ${e.message}`);
     }
   }
 }
@@ -259,78 +290,45 @@ async function checkWallet(client, wallet, guildId, config) {
 function buildEmbed(alert) {
   const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 
-  let color, action;
-  if (alert.isMint) {
-    color = 0xFFAA00;
-    action = '🟡 MINTED';
-  } else if (alert.isSell) {
-    color = 0xFF4444;
-    action = '🔴 SOLD';
-  } else {
-    color = 0x44FF88;
-    action = '🟢 BOUGHT';
-  }
+  let color, actionWord;
+  if (alert.isMint)       { color = 0xFFAA00; actionWord = 'MINTED'; }
+  else if (alert.isSell)  { color = 0xFF4444; actionWord = 'SOLD';   }
+  else                    { color = 0x44FF88; actionWord = 'BOUGHT'; }
 
-  const priceStr = alert.price > 0 ? `${alert.price.toFixed(4)} ${alert.priceSymbol}` : 'Free / Gas only';
-  const usdStr   = alert.usd > 0 ? ` ($${alert.usd.toFixed(0)})` : '';
   const amountStr = alert.amount > 1 ? `${alert.amount}x ` : '';
-
-  const actionWord = alert.isMint ? 'MINTED' : (alert.isSell ? 'SOLD' : 'BOUGHT');
-  const title = `${alert.wallet.nickname} ${actionWord} ${amountStr}${alert.collection}`;
+  const priceStr  = alert.price > 0 ? `${alert.price.toFixed(4)} ${alert.priceSymbol}` : 'Free / Gas only';
+  const usdStr    = alert.usd > 0   ? ` ($${alert.usd.toFixed(0)})` : '';
 
   const embed = new EmbedBuilder()
     .setColor(color)
-    .setTitle(title)
+    .setTitle(`${alert.wallet.nickname} ${actionWord} ${amountStr}${alert.collection}`)
     .addFields(
-      { name: '👤 Trader',     value: `\`${alert.wallet.nickname}\``,       inline: true },
-      { name: '🎨 Collection', value: alert.collection,                      inline: true },
-      { name: '💰 Price',      value: `${priceStr}${usdStr}`,               inline: true },
+      { name: '👤 Trader',     value: `\`${alert.wallet.nickname}\``,          inline: true },
+      { name: '🎨 Collection', value: alert.collection,                         inline: true },
+      { name: '💰 Price',      value: `${priceStr}${usdStr}`,                  inline: true },
       { name: '📦 Amount',     value: `${alert.amount} NFT${alert.amount > 1 ? 's' : ''}`, inline: true },
-      { name: '🏪 Source',     value: getMarketplaceIcon(alert.source),     inline: true },
-      { name: `${alert.chainIcon} Chain`, value: alert.chain,               inline: true },
+      { name: '🏪 Source',     value: getMarketplaceLabel(alert.source),        inline: true },
+      { name: `${alert.chainIcon} Chain`, value: alert.chain,                   inline: true },
     )
     .setTimestamp(new Date(alert.timestamp * 1000))
     .setFooter({ text: 'Powered by Wallet Tracker' });
 
   if (alert.image) embed.setThumbnail(alert.image);
 
-  // Buttons row
+  // Buttons
   const buttons = [];
-
   if (alert.openseaLink) {
-    buttons.push(
-      new ButtonBuilder()
-        .setLabel('OpenSea')
-        .setEmoji('🌊')
-        .setStyle(ButtonStyle.Link)
-        .setURL(alert.openseaLink)
-    );
+    buttons.push(new ButtonBuilder().setLabel('OpenSea').setEmoji('🌊').setStyle(ButtonStyle.Link).setURL(alert.openseaLink));
   }
-
   const traderUrl = alert.chain === 'Solana'
     ? `https://solscan.io/account/${alert.wallet.address}`
     : `https://etherscan.io/address/${alert.wallet.address}`;
-
-  buttons.push(
-    new ButtonBuilder()
-      .setLabel('Trader')
-      .setEmoji('👤')
-      .setStyle(ButtonStyle.Link)
-      .setURL(traderUrl)
-  );
-
+  buttons.push(new ButtonBuilder().setLabel('Trader').setEmoji('👤').setStyle(ButtonStyle.Link).setURL(traderUrl));
   if (alert.explorerLink && alert.txHash) {
-    buttons.push(
-      new ButtonBuilder()
-        .setLabel('TX')
-        .setEmoji('📋')
-        .setStyle(ButtonStyle.Link)
-        .setURL(alert.explorerLink)
-    );
+    buttons.push(new ButtonBuilder().setLabel('TX').setEmoji('📋').setStyle(ButtonStyle.Link).setURL(alert.explorerLink));
   }
 
   const row = new ActionRowBuilder().addComponents(buttons);
-
   return { embed, row };
 }
 
